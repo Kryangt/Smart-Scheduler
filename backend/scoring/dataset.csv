@@ -1,0 +1,14 @@
+user_id	preferences	tasks	duration	time_slots	score
+1	"""Prefer job-related work in afternoon"", ""Have a break between each tasks"", ""Prefer doing trivia works in morning"", ""Don't want to work after 10"""	Coding Project	120	9:00 AM	95
+1	"""Prefer job-related work in afternoon"", ""Have a break between each tasks"", ""Prefer doing trivia works in morning"", ""Don't want to work after 10"""	Clean  up house	60	10:00 AM	95
+1	"""Prefer job-related work in afternoon"", ""Have a break between each tasks"", ""Prefer doing trivia works in morning"", ""Don't want to work after 10"""	Coding Project		11:00 AM	95
+1	"""Prefer job-related work in afternoon"", ""Have a break between each tasks"", ""Prefer doing trivia works in morning"", ""Don't want to work after 10"""	Clean  up house		12:00 PM	95
+1		Coding Project		1:00 PM	95
+1		Clean  up house		2:00 PM	95
+1		Coding Project		3:00 PM	95
+1		Clean  up house		4:00 PM	95
+1		Coding Project		5:00 PM	95
+1		Clean  up house		6:00 PM	95
+1		Coding Project		7:00 PM	95
+1		Clean  up house		8:00 PM	95
+					

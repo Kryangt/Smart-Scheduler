@@ -11,6 +11,7 @@ const mockResponse = (data, { ok = true, status = 200 } = {}) => ({
 });
 
 beforeEach(() => {
+  localStorage.clear();
   global.fetch.mockReset();
   global.fetch.mockImplementation((url) => {
     if (String(url).endsWith("/auth/status")) {

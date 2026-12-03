@@ -1,9 +1,10 @@
+import { submitSchedule } from "./scheduleSubmission.js";
 import { useEffect, useRef, useState } from "react";
 
 const API_BASE = import.meta.env.VITE_API_BASE;
 const STAGE = { DECOMPOSITION: "decomposition", WAIT_CONFIRMATION: "wait_confirmation", FEEDBACK: "feedback" };
 
-function ChatPanel({ onDraftTasks, onTasksConfirmed }) {
+function ChatPanel({ onSubmissionChanged, accountId, onDraftTasks, onTasksConfirmed }) {
   const nextId = useRef(2);
   const textRef = useRef(null);
   const messageEndRef = useRef(null);
@@ -75,12 +76,9 @@ function ChatPanel({ onDraftTasks, onTasksConfirmed }) {
     if (!subTasks.length || isGenerating) return;
     setIsGenerating(true);
     try {
-      const response = await fetch(`${API_BASE}/task-confirmation`, {
-        method: "POST", credentials: "include", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ decision: "yes", structured_tasks: subTasks, clarifyMessages, feedbackMessages })
+      const data = await submitSchedule(accountId, "/task-confirmation", {
+        decision: "yes", structured_tasks: subTasks, clarifyMessages, feedbackMessages
       });
-      if (!response.ok) throw new Error(`Confirmation failed (${response.status})`);
-      const data = await response.json();
       onTasksConfirmed?.(data, subTasks);
       setMessages((current) => [...current, { id: nextId.current++, role: "assistant", content: "Done—your confirmed tasks have been moved into the schedule." }]);
       setStage(STAGE.DECOMPOSITION);
@@ -89,6 +87,7 @@ function ChatPanel({ onDraftTasks, onTasksConfirmed }) {
       setSubTasks([]);
     } catch (error) {
       setMessages((current) => [...current, { id: nextId.current++, role: "assistant", content: `I couldn’t confirm the plan. ${error.message}.` }]);
+      onSubmissionChanged?.();
     } finally { setIsGenerating(false); }
   };
 

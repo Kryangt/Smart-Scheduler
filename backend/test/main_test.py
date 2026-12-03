@@ -1,3 +1,8 @@
+from backend.app.services import idempotency_service as idempotency
+import pytest
+from backend.test.test_schedule_lock import FakeRedis
+from backend.app.services import schedule_lock_service as locks
+
 from fastapi.testclient import TestClient
 from google.oauth2.credentials import Credentials
 from datetime import datetime
@@ -124,3 +129,10 @@ def test_confirmation_uses_camel_case_request_fields(mock_handle, mock_create_ev
     assert response.json()["status"] == "scheduled"
     assert mock_handle.call_args.kwargs["messages"][0].content == "Plan it"
     assert mock_handle.call_args.kwargs["feedback"] == []
+
+
+@pytest.fixture(autouse=True)
+def isolated_schedule_lock(monkeypatch):
+    client = FakeRedis()
+    monkeypatch.setattr(locks, "redis_client", client)
+    monkeypatch.setattr(idempotency, "execute_operation", lambda db, user, operation, key, payload, execute, **kwargs: execute())

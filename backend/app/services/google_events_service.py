@@ -1,7 +1,10 @@
 from datetime import datetime
+from uuid import uuid4
+from zoneinfo import ZoneInfo
 
 from fastapi import HTTPException
 from googleapiclient.discovery import build
+from googleapiclient.errors import HttpError
 
 from backend.app.models.Action_Log import ActionLog  # noqa: F401
 from backend.app.models.User import User  # noqa: F401
@@ -111,20 +114,7 @@ def _persist_event_record(db, user, date, start, end, summary, estimated_duratio
     return task_record, scheduled_block
 
 
-def create_event(
-    creds,
-    user,
-    db,
-    *,
-    calendar: str = "primary",
-    date: str,
-    start: str,
-    end: str,
-    summary: str = "AI Scheduled Task",
-    estimated_duration: float = 0,
-    calendar_service=None,
-    commit: bool = True,
-):
+def create_event(creds,user,db, *,calendar: str = "primary", date: str,start: str, end: str,summary: str = "AI Scheduled Task", estimated_duration: float = 0, calendar_service=None, commit: bool = True):
     service = calendar_service or get_calendar_service(creds)
     if summary is None:
         summary = "AI Scheduled Task"
@@ -157,7 +147,10 @@ Separete events requests into batches, and send each batch to google calendar
 If failed, delete all previously successed scheduled events
 If successed, commit all events to db
 """
-def create_events_batch(creds, user, db, calendar, event_specs):
+def create_events_batch(creds, user, db, calendar, event_specs, *, commit=True):
+    operation = getattr(db, "info", {}).get("preparing_schedule_operation")
+    if operation is not None:
+        return prepare_events(db, user, calendar, event_specs, operation)
     if not event_specs:
         return []
 
@@ -224,10 +217,93 @@ def create_events_batch(creds, user, db, calendar, event_specs):
                 spec.get("summary") or "AI Scheduled Task",
                 spec.get("estimated_duration", 0),
             )
-        db.commit()
+        if commit:
+            db.commit()
+        else:
+            # Validate inserts, but let the operation owner commit completion
+            # and all task/block rows in the same transaction.
+            db.flush()
     except Exception:
         db.rollback()
         remove_created_google_events()
         raise
 
     return [responses[index] for index in range(len(event_specs))]
+
+
+def prepare_events(db, user, calendar_id, specs, operation):
+    results = []
+    for spec in specs:
+        _, block = _persist_event_record(
+            db, user, spec["date"], spec["start"], spec["end"],
+            spec.get("summary") or "AI Scheduled Task", spec.get("estimated_duration", 0),
+        )
+        block.status = "pending_sync"
+        event_id = uuid4().hex  # Valid Calendar base32hex characters, stable across retries.
+        body = _event_body(spec["date"], spec["start"], spec["end"], spec.get("summary"))
+        body["id"] = event_id
+        body["extendedProperties"] = {"private": {
+            "schedulerOperation": str(operation.id), "schedulerEvent": event_id,
+        }}
+        block.operation_id = operation.id
+        block.google_calendar_id = calendar_id or "primary"
+        block.google_event_id = event_id
+        block.google_event_body = body
+        block.sync_status = "PENDING_SYNC"
+        results.append({"id": event_id})
+    return results
+
+
+def _instant(value):
+    dt = datetime.fromisoformat(value["dateTime"].replace("Z", "+00:00"))
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=ZoneInfo(value["timeZone"]))
+    return dt
+
+
+def _verify_event(item, event):
+    expected = item.google_event_body
+    try:
+        matches = (
+            event.get("id") == item.google_event_id
+            and event.get("status") != "cancelled"
+            and all(event.get("extendedProperties", {}).get("private", {}).get(k) == v
+                    for k, v in expected["extendedProperties"]["private"].items())
+            and event.get("summary") == expected["summary"]
+            and _instant(event["start"]) == _instant(expected["start"])
+            and _instant(event["end"]) == _instant(expected["end"])
+        )
+    except (KeyError, ValueError, TypeError):
+        matches = False
+    if not matches:
+        raise HTTPException(409, "google_event_conflict")
+
+
+def sync_operation(db, operation, creds):
+    items = db.query(Scheduled_Blocks).filter_by(operation_id=operation.id).order_by(Scheduled_Blocks.id).all()
+    if not items:
+        return operation.response_json
+    service = get_calendar_service(creds)
+    responses = []
+    for item in items:
+        try:
+            event = service.events().get(calendarId=item.google_calendar_id, eventId=item.google_event_id).execute()
+        except HttpError as exc:
+            if exc.resp.status != 404:
+                raise  # Timeout, permission errors, etc. never mean absence.
+            try:
+                event = service.events().insert(calendarId=item.google_calendar_id, body=item.google_event_body).execute()
+            except HttpError as insert_error:
+                if insert_error.resp.status != 409:
+                    raise
+                event = service.events().get(calendarId=item.google_calendar_id, eventId=item.google_event_id).execute()
+        _verify_event(item, event)
+        item.sync_status = "SYNCED"
+        item.status = "scheduled"
+        responses.append(event)
+    result = dict(operation.response_json)
+    if "created_events" in result:
+        result["created_events"] = responses
+    elif "event" in result:
+        result["event"] = responses[0]
+    return result

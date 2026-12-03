@@ -1,3 +1,4 @@
+import { submitSchedule, retryPendingSubmission, getPendingSubmission } from "./scheduleSubmission.js";
 import { useEffect, useMemo, useRef, useState } from "react";
 import "./App.css";
 import ChatPanel from "./ChatPanel.jsx";
@@ -42,13 +43,6 @@ function normalizeEvents(data) {
 function durationHours(task) {
   const value = Number(task.estimated_duration ?? (task.estimated_duration_minutes == null ? 1 : task.estimated_duration_minutes / 60));
   return Number.isFinite(value) && value > 0 ? value : 1;
-}
-
-function schedulingError(data) {
-  if (Array.isArray(data.detail)) {
-    return data.detail.map((error) => `${(error.loc ?? []).filter((part) => part !== "body").join(".")}: ${error.msg}`).join("; ");
-  }
-  return typeof data.detail === "string" ? data.detail : typeof data.error === "string" ? data.error : "Scheduling failed";
 }
 
 function normalizeTasks(data) {
@@ -173,6 +167,7 @@ function Calendar({ items, view, setView, cursor, setCursor, onSelectTask }) {
 
 function App() {
   const [isAuthenticated, setIsAuthenticated] = useState(false);
+  const [accountId, setAccountId] = useState("");
   const [pendingTasks, setPendingTasks] = useState([]);
   const [scheduledTasks, setScheduledTasks] = useState([]);
   const [events, setEvents] = useState([]);
@@ -216,7 +211,7 @@ function App() {
           if (active) setIsAuthenticated(false);
           return;
         }
-        if (active) setIsAuthenticated(true);
+        if (active) { setAccountId(authData.user?.email ?? ""); setIsAuthenticated(true); }
       } catch (error) {
         console.error("Application initialization failed:", error);
         if (active) {
@@ -278,23 +273,14 @@ function App() {
     if (invalidTask) return setNotice(`Set a deadline and a positive duration for "${invalidTask.title}" before scheduling.`);
     setIsScheduling(true);
     try {
-      const response = await fetch(`${API_BASE}/scheduledtasks`, {
-        method: "POST",
-        credentials: "include",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          calendar: "primary",
-          tasks: pendingTasks.map((task) => ({
-            title: task.title,
-            deadline: task.deadline,
-            estimated_duration: Number(task.estimated_duration ?? 1),
-            priority: task.priority ?? "medium",
-            depends_on: task.depends_on ?? []
-          }))
-        })
+      const data = await submitSchedule(accountId, "/scheduledtasks", {
+        calendar: "primary",
+        tasks: pendingTasks.map((task) => ({
+          title: task.title, deadline: task.deadline,
+          estimated_duration: Number(task.estimated_duration ?? 1),
+          priority: task.priority ?? "medium", depends_on: task.depends_on ?? []
+        }))
       });
-      const data = await response.json();
-      if (!response.ok || data.error) throw new Error(schedulingError(data));
 
       const scheduled = data?.schedule?.scheduled ?? [];
       const unscheduled = data?.schedule?.unscheduled ?? [];
@@ -351,10 +337,19 @@ function App() {
           </div>
           {pendingTasks.length > 0 && <div className="schedule-action"><button className="primary-button schedule-button" onClick={scheduleWaitingTasks} disabled={isScheduling}>{isScheduling ? <><span className="button-spinner"/> Scheduling…</> : <>✦ Schedule</>}</button><span>Find the best available times for {pendingTasks.length} task{pendingTasks.length === 1 ? "" : "s"}</span></div>}
           <div className="scheduled-summary"><div className="section-title"><div><span className="eyebrow">PLAN</span><h2>Scheduled tasks</h2></div><span className="count-badge">{scheduledTasks.length}</span></div>{sortByPriority(scheduledTasks).slice(0, 5).map((task) => <button className={`scheduled-row priority-${taskPriority(task)}`} key={task.id} onClick={() => setScheduledDetail(task)}><span className="priority-dot"/><div><strong>{task.title}</strong><ClassificationBadges classification={task.classification}/><span>{parseDate(task.start)?.toLocaleString([], { weekday: "short", hour: "numeric", minute: "2-digit" })}</span></div></button>)}{!scheduledTasks.length && <p className="muted">Confirmed tasks will appear here.</p>}</div>
+        {isAuthenticated && getPendingSubmission(accountId) && getPendingSubmission(accountId).status !== "COMPLETED" && <button disabled={isScheduling} onClick={async () => {
+          setIsScheduling(true);
+          try {
+            await retryPendingSubmission(accountId);
+            await getEvents();
+            setNotice("Previous submission confirmed. Review your calendar before submitting more tasks.");
+          } catch (error) { setNotice(error.message); }
+          finally { setIsScheduling(false); }
+        }}>Retry previous submission</button>}
         </aside>
 
         <Calendar onSelectTask={setScheduledDetail} items={calendarItems} view={view} setView={setView} cursor={cursor} setCursor={setCursor}/>
-        <ChatPanel onDraftTasks={handleDraft} onTasksConfirmed={handleConfirmed}/>
+        <ChatPanel onSubmissionChanged={() => setNotice("Submission result is not confirmed. You can retry the previous submission.")} accountId={accountId} onDraftTasks={handleDraft} onTasksConfirmed={handleConfirmed}/>
       </main>
 
       {notice && <button className="toast" onClick={() => setNotice("")}>{notice}<span>×</span></button>}

@@ -37,6 +37,9 @@ if outbound_proxy:
 #Redis database
 from backend.app.services.session_service import save_session, get_session
 
+from backend.app.services.idempotency_service import idempotent_schedule
+from backend.app.models.Schedule_Operation import ScheduleOperation
+
 app = FastAPI()
 
 SCOPES = [
@@ -231,6 +234,8 @@ def create_events_for_schedule(
     db: Session,
     calendar: str,
     schedule_result: dict,
+    *,
+    commit: bool = True,
 ):
     scheduled_items = schedule_result.get("scheduled", [])
     if not scheduled_items:
@@ -256,6 +261,7 @@ def create_events_for_schedule(
         db,
         calendar or "primary",
         event_specs,
+        commit=commit,
     )
     for item, event in zip(scheduled_items, created):
         item["google_event_id"] = event.get("id")
@@ -434,6 +440,7 @@ def get_events_api(request: Request):
     return get_events(creds)
 
 @app.post("/events")
+@idempotent_schedule
 def create_event_api(
     request: Request,
     payload: CreateEventRequest,
@@ -453,6 +460,7 @@ def create_event_api(
             "summary": "AI Scheduled Task",
             "estimated_duration": 0,
         }],
+        commit=False,
     )[0]
     return {"event": created_event}
 
@@ -478,6 +486,7 @@ def create_task_api(request: Request, payload: CreateTaskRequest, user: User = D
     return {"task": created_task, "classification": classification}
 
 @app.post("/scheduledtasks")
+@idempotent_schedule
 def schedule_tasks_api(request: Request, payload: ScheduleRequest, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     creds = get_session_credentials(request)
     tasks = [task.model_dump() for task in payload.tasks]
@@ -489,6 +498,7 @@ def schedule_tasks_api(request: Request, payload: ScheduleRequest, user: User = 
         db,
         payload.calendar or "primary",
         schedule_result,
+        commit=False,
     )
 
     return {"schedule": schedule_result, "created_events": created_events}
@@ -535,6 +545,7 @@ class TaskConfirmationRequest(BaseModel):
     feedbackMessages: list[ChatMessage] = Field(default_factory=list)
 
 @app.post("/task-confirmation")
+@idempotent_schedule
 def confirm_tasks_api(
     request: Request,
     payload: TaskConfirmationRequest,
@@ -557,6 +568,7 @@ def confirm_tasks_api(
             db,
             "primary",
             result["schedule"],
+            commit=False,
         )
     return result
 
@@ -581,3 +593,13 @@ def credentials_to_dict(credentials):
         "client_secret": credentials.client_secret,
         "scopes": credentials.scopes,
 }
+
+
+@app.get("/schedule-operations/{key}")
+def get_schedule_operation(key: str, operation_type: str, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    operation = db.query(ScheduleOperation).filter_by(
+        user_id=user.id, operation_type=operation_type, idempotency_key=key,
+    ).first()
+    if operation is None:
+        raise HTTPException(404, "operation_not_found")
+    return {"status": operation.status, "result": operation.response_json if operation.status == "COMPLETED" else None}
