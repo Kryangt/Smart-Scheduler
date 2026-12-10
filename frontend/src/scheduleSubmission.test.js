@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
-import { submitSchedule, retryPendingSubmission, getPendingSubmission } from "./scheduleSubmission";
+import { submitSchedule, cancelPendingSubmission, retryPendingSubmission, getPendingSubmission } from "./scheduleSubmission";
 
 beforeEach(() => { localStorage.clear(); global.fetch = vi.fn(); });
 afterEach(() => vi.useRealTimers());
@@ -79,4 +79,26 @@ test("paused job is retained and explicitly retried without a new key", async ()
   expect(await retryPendingSubmission("alice")).toEqual({ done: true });
   expect(fetch.mock.calls[1][0]).toMatch(/\/api\/jobs\/10\/retry$/);
   expect(fetch.mock.calls[2][1].headers["Idempotency-Key"]).toBe(key);
+});
+
+
+test("give up clears pending only after confirmed server cancellation", async () => {
+  fetch.mockRejectedValueOnce(new Error("network"));
+  await expect(submitSchedule("alice", "/scheduledtasks", {tasks: [{title: "old"}]})).rejects.toThrow();
+  const pending = getPendingSubmission("alice");
+  fetch.mockResolvedValueOnce(ok({job_id: 42, status: "FAILED"}));
+  fetch.mockResolvedValueOnce(ok({status: "CANCELLED"}));
+  await cancelPendingSubmission("alice", pending);
+  expect(fetch.mock.calls[2][0]).toContain("/api/jobs/42/cancel");
+  expect(getPendingSubmission("alice")).toBeNull();
+});
+
+test("failed cancellation retains pending submission", async () => {
+  fetch.mockRejectedValueOnce(new Error("network"));
+  await expect(submitSchedule("alice", "/scheduledtasks", {tasks: []})).rejects.toThrow();
+  const pending = getPendingSubmission("alice");
+  fetch.mockResolvedValueOnce(ok({job_id: 42}));
+  fetch.mockResolvedValueOnce({ok: false, json: async () => ({detail: "Still running"})});
+  await expect(cancelPendingSubmission("alice", pending)).rejects.toThrow("Still running");
+  expect(getPendingSubmission("alice")).toEqual(pending);
 });

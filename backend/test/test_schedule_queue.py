@@ -291,3 +291,51 @@ def test_migration_keeps_old_data_and_can_repeat():
         assert db.execute(text("SELECT status, retry_count FROM schedule_operations")).one() == ("COMPLETED", 0)
         assert "schedule_owner" in {c["name"] for c in inspect(db).get_columns("users")}
     engine.dispose()
+
+
+def test_cancel_failed_unblocks_next_and_cannot_retry(env):
+    first, second = env.enqueue("cancel-a"), env.enqueue("cancel-b")
+    env.plan.side_effect = ValueError("invalid deadline")
+    env.run()
+    assert env.state(first)["status"] == "FAILED"
+    with Session(env.engine) as db:
+        queue.cancel_job(db, 7, first)
+        queue.cancel_job(db, 7, first)  # duplicate cancellation is idempotent
+        with pytest.raises(HTTPException) as exc:
+            queue.retry_job(db, 7, first, "7")
+        assert exc.value.status_code == 409
+    assert env.state(first)["status"] == "CANCELLED"
+    assert env.state(second)["blocked_by"] is None
+    assert env.enqueue("cancel-a") == first
+    assert env.state(first)["status"] == "CANCELLED"
+    env.plan.side_effect = None
+    env.run()
+    assert env.state(second)["status"] == "COMPLETED"
+
+
+def test_cancel_rejects_active_and_other_user(env):
+    job = env.enqueue("cancel-protected")
+    with Session(env.engine) as db:
+        with pytest.raises(HTTPException) as exc:
+            queue.cancel_job(db, 8, job)
+        assert exc.value.status_code == 404
+        with pytest.raises(HTTPException) as exc:
+            queue.cancel_job(db, 7, job)
+        assert exc.value.status_code == 409
+    assert env.state(job)["status"] == "QUEUED"
+
+
+def test_cancel_preserves_partial_calendar_writes(env):
+    job = env.enqueue("cancel-partial")
+    env.google.fail_insert_number = 2
+    env.run()
+    assert env.state(job)["succeeded"] == 1
+    with Session(env.engine) as db:
+        db.get(ScheduleOperation, job).status = "PARTIAL_FAILED"
+        db.commit()
+        queue.cancel_job(db, 7, job)
+    saved = dict(env.google.saved)
+    env.run()
+    assert env.google.saved == saved
+    assert env.state(job)["succeeded"] == 1
+    assert env.state(job)["status"] == "CANCELLED"

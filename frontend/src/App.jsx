@@ -1,5 +1,5 @@
 import RetrySubmissionReview from "./RetrySubmissionReview.jsx";
-import { submitSchedule, retryPendingSubmission, getPendingSubmission } from "./scheduleSubmission.js";
+import { submitSchedule, cancelPendingSubmission, retryPendingSubmission, getPendingSubmission } from "./scheduleSubmission.js";
 import { useEffect, useMemo, useRef, useState } from "react";
 import "./App.css";
 import ChatPanel from "./ChatPanel.jsx";
@@ -347,7 +347,15 @@ function App() {
         <ChatPanel onSubmissionChanged={() => setNotice("Submission result is not confirmed. You can retry the previous submission.")} accountId={accountId} onDraftTasks={handleDraft} onTasksConfirmed={handleConfirmed}/>
       </main>
 
-      {retryPreview && <RetrySubmissionReview pending={retryPreview} busy={isScheduling} onClose={() => setRetryPreview(null)} onConfirm={async () => {
+      {retryPreview && <RetrySubmissionReview pending={retryPreview} busy={isScheduling} onClose={() => setRetryPreview(null)} onCancel={async () => {
+          setIsScheduling(true);
+          try {
+            await cancelPendingSubmission(accountId, retryPreview);
+            setRetryPreview(null);
+            setNotice("Previous submission cancelled. You can schedule again. Any existing calendar events were kept.");
+          } catch (error) { setNotice(error.message); }
+          finally { setIsScheduling(false); }
+      }} onConfirm={async () => {
           const current = getPendingSubmission(accountId);
           if (!current || current.key !== retryPreview.key || current.body !== retryPreview.body) {
             setRetryPreview(null);

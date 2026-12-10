@@ -21,3 +21,13 @@ test("unreadable saved payload cannot be retried", () => {
   render(<RetrySubmissionReview pending={{body: "bad json"}}/>);
   expect(screen.getByText("Retry these tasks")).toBeDisabled();
 });
+
+
+test("give up is an explicit separate action from retry", () => {
+  const onCancel = vi.fn(); const onConfirm = vi.fn();
+  render(<RetrySubmissionReview pending={pending} onCancel={onCancel} onConfirm={onConfirm}/>);
+  expect(onCancel).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByText("Give up this schedule"));
+  expect(onCancel).toHaveBeenCalledOnce();
+  expect(onConfirm).not.toHaveBeenCalled();
+});

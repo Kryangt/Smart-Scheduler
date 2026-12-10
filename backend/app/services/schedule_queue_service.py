@@ -11,10 +11,11 @@ from backend.app.models.User import User
 from backend.app.models.Schedule_Operation import ScheduleOperation
 from backend.app.models.Scheduled_Blocks import Scheduled_Blocks
 from backend.app.services.redis_client_service import RedisError, redis_client
-from backend.app.services.schedule_lock_service import LockLost
+from backend.app.services.schedule_lock_service import LockLost, user_schedule_lock
 
 QUEUE_NAME = "schedule:ready_users"
 PAUSED_STATES = {"FAILED", "PARTIAL_FAILED"}
+TERMINAL_STATES = {"COMPLETED", "CANCELLED"}
 ACTIVE_STATES = {"QUEUED", "PREPARING", "PENDING_SYNC"}
 
 
@@ -52,7 +53,7 @@ def enqueue_calendar_sync_task(db, user_id, operation_type, key, payload, sessio
     elif operation.request_hash != digest:
         db.rollback()
         raise HTTPException(409, "idempotency_key_content_mismatch")
-    elif operation.status != "COMPLETED":
+    elif operation.status not in TERMINAL_STATES:
         # Allows login again without storing OAuth credentials in the job payload.
         operation.session_id = session_id
     db.commit()
@@ -80,7 +81,7 @@ def get_sync_job_status(db, operation):
     blocked = db.query(ScheduleOperation.id).filter(
         ScheduleOperation.user_id == operation.user_id,
         ScheduleOperation.id < operation.id,
-        ScheduleOperation.status != "COMPLETED",
+        ScheduleOperation.status.notin_(TERMINAL_STATES),
     ).order_by(ScheduleOperation.id).first()
     return {
         "job_id": operation.id, "status": operation.status,
@@ -100,6 +101,9 @@ def retry_job(db, user_id, job_id, session_id):
     if operation is None:
         db.rollback()
         raise HTTPException(404, "operation_not_found")
+    if operation.status == "CANCELLED":
+        db.rollback()
+        raise HTTPException(409, "This submission was cancelled. Create a new submission instead.")
     if operation.status in PAUSED_STATES:
         operation.status = "PENDING_SYNC" if operation.response_json is not None else "QUEUED"
         operation.retry_count = 0
@@ -115,7 +119,7 @@ def retry_job(db, user_id, job_id, session_id):
 def recover_pending_users(db):
     # Check only the head operation: never bypass a paused/failed earlier job.
     heads = db.query(func.min(ScheduleOperation.id)).filter(
-        ScheduleOperation.status != "COMPLETED",
+        ScheduleOperation.status.notin_(TERMINAL_STATES),
     ).group_by(ScheduleOperation.user_id)
     ready = db.query(ScheduleOperation).filter(
         ScheduleOperation.id.in_(heads), ScheduleOperation.status.in_(ACTIVE_STATES),
@@ -123,3 +127,28 @@ def recover_pending_users(db):
     for operation in ready:
         if operation.next_attempt_at is None or operation.next_attempt_at <= utcnow():
             notify_user(operation.user_id)
+
+
+def cancel_job(db, user_id, job_id):
+    # Do not race a worker or cancel in-flight external writes.
+    with user_schedule_lock(user_id) as lease:
+        user = lock_user(db, user_id)
+        operation = db.query(ScheduleOperation).filter_by(id=job_id, user_id=user_id).populate_existing().first()
+        if operation is None:
+            db.rollback()
+            raise HTTPException(404, "operation_not_found")
+        if operation.status == "CANCELLED":
+            db.rollback()
+            return operation
+        if operation.status not in PAUSED_STATES:
+            db.rollback()
+            raise HTTPException(409, "Only failed or partially failed submissions can be cancelled. Refresh the status and try again.")
+        lease.check()
+        user.schedule_owner = lease.token
+        operation.status = "CANCELLED"
+        operation.next_attempt_at = None
+        db.flush()  # Persist ownership before refreshing the locked user.
+        commit_owned(db, user_id, lease)
+    # Keep the operation and any existing calendar writes for audit/reconciliation.
+    notify_user(user_id)
+    return operation

@@ -24,6 +24,11 @@ async function waitForJob(account, pending, state, onProgress) {
     pending = { ...pending, jobId: state.job_id, status: state.status, error: state.error };
     localStorage.setItem(storageKey(account), JSON.stringify(pending));
     onProgress?.(state);
+    if (state.status === "CANCELLED") {
+      const current = getPendingSubmission(account);
+      if (current?.key === pending.key) localStorage.removeItem(storageKey(account));
+      throw new Error("This submission was cancelled. You can submit a new plan.");
+    }
     if (state.status === "COMPLETED") return state.result;
     if (["FAILED", "PARTIAL_FAILED"].includes(state.status)) {
       throw new Error(state.error?.message || "Scheduling paused. Fix the problem, then retry the previous submission.");
@@ -44,7 +49,7 @@ export async function submitSchedule(account, path, payload, onProgress) {
   if (pending && (pending.path !== path || pending.body !== body)) {
     const response = await fetch(`${API_BASE}/schedule-operations/${encodeURIComponent(pending.key)}?operation_type=${operationTypes[pending.path]}`, { credentials: "include" });
     const state = response.ok ? await response.json() : null;
-    if (state?.status !== "COMPLETED") {
+    if (!["COMPLETED", "CANCELLED"].includes(state?.status)) {
       throw new Error("Your previous submission is unresolved. Retry it before submitting a changed plan.");
     }
     localStorage.removeItem(storage);
@@ -81,5 +86,27 @@ export async function retryPendingSubmission(account) {
   // Keep the identity until the original editor consumes its result, so clicking
   // its still-visible Confirm button cannot create the same operation again.
   localStorage.setItem(storageKey(account), JSON.stringify({ ...pending, status: "COMPLETED" }));
+  return result;
+}
+
+
+export async function cancelPendingSubmission(account, reviewed) {
+  const pending = getPendingSubmission(account);
+  if (!pending || pending.key !== reviewed.key || pending.body !== reviewed.body) {
+    throw new Error("The submission changed. Review it again before cancelling.");
+  }
+  let jobId = pending.jobId;
+  if (!jobId) {
+    const response = await fetch(`${API_BASE}/schedule-operations/${encodeURIComponent(pending.key)}?operation_type=${operationTypes[pending.path]}`, { credentials: "include" });
+    const state = await response.json();
+    if (!response.ok) throw new Error(schedulingError(state));
+    jobId = state.job_id;
+  }
+  if (!jobId) throw new Error("Could not identify the saved submission. Nothing was cancelled.");
+  const response = await fetch(`${API_BASE}/api/jobs/${jobId}/cancel`, { method: "POST", credentials: "include" });
+  const result = await response.json();
+  if (!response.ok) throw new Error(schedulingError(result));
+  if (result.status !== "CANCELLED") throw new Error("Cancellation was not confirmed. Refresh and try again.");
+  if (getPendingSubmission(account)?.key === pending.key) localStorage.removeItem(storageKey(account));
   return result;
 }

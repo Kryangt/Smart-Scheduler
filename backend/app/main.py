@@ -620,3 +620,10 @@ def retry_schedule_job(job_id: int, request: Request, user: User = Depends(get_c
     from backend.app.services.schedule_queue_service import get_sync_job_status, retry_job
     operation = retry_job(db, user.id, job_id, request.cookies.get(SESSION_COOKIE_NAME))
     return get_sync_job_status(db, operation)
+
+
+@app.post("/api/jobs/{job_id}/cancel")
+def cancel_schedule_job(job_id: int, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    from backend.app.services.schedule_queue_service import cancel_job, get_sync_job_status
+    operation = cancel_job(db, user.id, job_id)
+    return get_sync_job_status(db, operation)

@@ -19,7 +19,7 @@ from backend.app.services.idempotency_service import SCHEDULE_HANDLERS
 from backend.app.services.redis_client_service import RedisError, redis_client
 from backend.app.services.schedule_lock_service import LockLost, user_schedule_lock
 from backend.app.services.schedule_queue_service import (
-    ACTIVE_STATES, QUEUE_NAME, commit_owned, lock_user, notify_user,
+    ACTIVE_STATES, TERMINAL_STATES, QUEUE_NAME, commit_owned, lock_user, notify_user,
     recover_pending_users, utcnow,
 )
 
@@ -56,7 +56,7 @@ def run_user(db, user_id):
             user = lock_user(db, user_id)
             lease.check()
             operation = db.query(ScheduleOperation).filter(
-                ScheduleOperation.user_id == user_id, ScheduleOperation.status != "COMPLETED",
+                ScheduleOperation.user_id == user_id, ScheduleOperation.status.notin_(TERMINAL_STATES),
             ).order_by(ScheduleOperation.id).first()
             if (operation is None or operation.status not in ACTIVE_STATES
                     or (operation.next_attempt_at and operation.next_attempt_at > utcnow())):
