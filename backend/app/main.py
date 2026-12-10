@@ -602,4 +602,21 @@ def get_schedule_operation(key: str, operation_type: str, user: User = Depends(g
     ).first()
     if operation is None:
         raise HTTPException(404, "operation_not_found")
-    return {"status": operation.status, "result": operation.response_json if operation.status == "COMPLETED" else None}
+    from backend.app.services.schedule_queue_service import get_sync_job_status
+    return get_sync_job_status(db, operation)
+
+
+@app.get("/api/jobs/{job_id}")
+def get_job(job_id: int, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    from backend.app.services.schedule_queue_service import get_sync_job_status
+    operation = db.query(ScheduleOperation).filter_by(id=job_id, user_id=user.id).first()
+    if operation is None:
+        raise HTTPException(404, "operation_not_found")
+    return get_sync_job_status(db, operation)
+
+
+@app.post("/api/jobs/{job_id}/retry", status_code=202)
+def retry_schedule_job(job_id: int, request: Request, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    from backend.app.services.schedule_queue_service import get_sync_job_status, retry_job
+    operation = retry_job(db, user.id, job_id, request.cookies.get(SESSION_COOKIE_NAME))
+    return get_sync_job_status(db, operation)

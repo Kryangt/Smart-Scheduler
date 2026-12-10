@@ -18,7 +18,26 @@ export function getPendingSubmission(account) {
   return JSON.parse(localStorage.getItem(storageKey(account)) || "null");
 }
 
-export async function submitSchedule(account, path, payload) {
+async function waitForJob(account, pending, state, onProgress) {
+  // Each poll is a short HTTP request. The worker keeps running after page close.
+  for (let attempt = 0; attempt < 120; attempt += 1) {
+    pending = { ...pending, jobId: state.job_id, status: state.status };
+    localStorage.setItem(storageKey(account), JSON.stringify(pending));
+    onProgress?.(state);
+    if (state.status === "COMPLETED") return state.result;
+    if (["FAILED", "PARTIAL_FAILED"].includes(state.status)) {
+      throw new Error(state.error?.message || "Scheduling paused. Fix the problem, then retry the previous submission.");
+    }
+    if (attempt > 0) await new Promise((resolve) => setTimeout(resolve, 1500));
+    const response = await fetch(`${API_BASE}/api/jobs/${pending.jobId}`, { credentials: "include" });
+    const result = await response.json();
+    if (!response.ok) throw new Error(schedulingError(result));
+    state = result;
+  }
+  throw new Error("Scheduling is still pending. Use Retry previous submission to check again.");
+}
+
+export async function submitSchedule(account, path, payload, onProgress) {
   const storage = storageKey(account);
   const body = JSON.stringify(payload);
   let pending = getPendingSubmission(account);
@@ -38,12 +57,13 @@ export async function submitSchedule(account, path, payload) {
     headers: { "Content-Type": "application/json", "Idempotency-Key": pending.key },
     body: pending.body,
   });
-  const result = await response.json();
-  if (!response.ok || result.error) {
+  let result = await response.json();
+  if (!response.ok || (response.status !== 202 && result.error)) {
     // FastAPI validation failures happen before any business operation.
     if (response.status === 422) localStorage.removeItem(storage);
     throw new Error(schedulingError(result));
   }
+  if (response.status === 202) result = await waitForJob(account, pending, result, onProgress);
   localStorage.removeItem(storage);
   return result;
 }
@@ -51,6 +71,12 @@ export async function submitSchedule(account, path, payload) {
 export async function retryPendingSubmission(account) {
   const pending = getPendingSubmission(account);
   if (!pending) return Promise.resolve(null);
+  if (pending.jobId && ["FAILED", "PARTIAL_FAILED"].includes(pending.status)) {
+    const response = await fetch(`${API_BASE}/api/jobs/${pending.jobId}/retry`, {
+      method: "POST", credentials: "include",
+    });
+    if (!response.ok) throw new Error(schedulingError(await response.json()));
+  }
   const result = await submitSchedule(account, pending.path, JSON.parse(pending.body));
   // Keep the identity until the original editor consumes its result, so clicking
   // its still-visible Confirm button cannot create the same operation again.

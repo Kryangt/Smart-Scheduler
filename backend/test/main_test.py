@@ -72,7 +72,7 @@ def test_get_events(mock_get_events, mock_get_session_credentials):
 
 @patch("backend.app.main.get_session_credentials")
 @patch("backend.app.main.create_events_batch")
-def test_create_event_uses_authenticated_user_and_database(mock_batch, mock_credentials):
+def test_create_event_uses_authenticated_user_and_database(mock_batch, mock_credentials, isolated_schedule_lock):
     fake_db = SimpleNamespace()
     app.dependency_overrides[get_current_user] = lambda: SimpleNamespace(id=7)
     app.dependency_overrides[get_db] = lambda: fake_db
@@ -89,16 +89,17 @@ def test_create_event_uses_authenticated_user_and_database(mock_batch, mock_cred
     finally:
         app.dependency_overrides.clear()
 
-    assert response.status_code == 200
-    assert response.json()["event"]["id"] == "event-1"
-    assert mock_batch.call_args.args[1].id == 7
-    assert mock_batch.call_args.args[2] is fake_db
+    assert response.status_code == 202
+    assert response.json()["job_id"] == 1
+    assert isolated_schedule_lock.call_args.args[0] is fake_db
+    assert isolated_schedule_lock.call_args.args[1] == 7
+    mock_batch.assert_not_called()
 
 
 @patch("backend.app.main.get_session_credentials")
 @patch("backend.app.main.create_events_for_schedule")
 @patch("backend.app.main.handle_task_confirmation")
-def test_confirmation_uses_camel_case_request_fields(mock_handle, mock_create_events, mock_credentials):
+def test_confirmation_uses_camel_case_request_fields(mock_handle, mock_create_events, mock_credentials, isolated_schedule_lock):
     fake_db = SimpleNamespace()
     app.dependency_overrides[get_current_user] = lambda: SimpleNamespace(id=7)
     app.dependency_overrides[get_db] = lambda: fake_db
@@ -125,14 +126,20 @@ def test_confirmation_uses_camel_case_request_fields(mock_handle, mock_create_ev
     finally:
         app.dependency_overrides.clear()
 
-    assert response.status_code == 200
-    assert response.json()["status"] == "scheduled"
-    assert mock_handle.call_args.kwargs["messages"][0].content == "Plan it"
-    assert mock_handle.call_args.kwargs["feedback"] == []
+    assert response.status_code == 202
+    payload = isolated_schedule_lock.call_args.args[4]
+    assert payload["clarifyMessages"][0]["content"] == "Plan it"
+    assert payload["feedbackMessages"] == []
+    mock_handle.assert_not_called()
 
 
 @pytest.fixture(autouse=True)
 def isolated_schedule_lock(monkeypatch):
+    from unittest.mock import Mock
+    from backend.app.services import schedule_queue_service as queue
     client = FakeRedis()
     monkeypatch.setattr(locks, "redis_client", client)
-    monkeypatch.setattr(idempotency, "execute_operation", lambda db, user, operation, key, payload, execute, **kwargs: execute())
+    enqueue = Mock(return_value=SimpleNamespace(status="QUEUED"))
+    monkeypatch.setattr(queue, "enqueue_calendar_sync_task", enqueue)
+    monkeypatch.setattr(queue, "get_sync_job_status", lambda *args: {"job_id": 1, "status": "QUEUED"})
+    return enqueue

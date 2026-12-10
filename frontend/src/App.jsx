@@ -280,7 +280,7 @@ function App() {
           estimated_duration: Number(task.estimated_duration ?? 1),
           priority: task.priority ?? "medium", depends_on: task.depends_on ?? []
         }))
-      });
+      }, (job) => setNotice(job.status === "QUEUED" ? "Scheduling queued…" : `Scheduling… ${job.succeeded}/${job.total} events synced`));
 
       const scheduled = data?.schedule?.scheduled ?? [];
       const unscheduled = data?.schedule?.unscheduled ?? [];

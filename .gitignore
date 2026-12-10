@@ -8,3 +8,5 @@ __pycache__/
 
 dist/
 node_modules/
+
+backend/test/results/*.server.log

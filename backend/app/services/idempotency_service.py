@@ -6,10 +6,12 @@ from functools import wraps
 
 from fastapi import HTTPException
 from fastapi.encoders import jsonable_encoder
+from fastapi.responses import JSONResponse
 from sqlalchemy.exc import IntegrityError
 
 from backend.app.models.Schedule_Operation import ScheduleOperation
-from backend.app.services.schedule_lock_service import user_schedule_lock
+
+SCHEDULE_HANDLERS = {}
 
 
 def execute_operation(db, user_id, operation_type, key, payload, execute, sync=None):
@@ -60,6 +62,7 @@ def execute_operation(db, user_id, operation_type, key, payload, execute, sync=N
 
 def idempotent_schedule(function):
     signature = inspect.signature(function)
+    SCHEDULE_HANDLERS[function.__name__] = (function, signature.parameters["payload"].annotation)
 
     @wraps(function)
     def wrapped(*args, **kwargs):
@@ -67,13 +70,13 @@ def idempotent_schedule(function):
         payload = values["payload"]
         if getattr(payload, "decision", None) == "no":
             return function(*args, **kwargs)
-        from backend.app.main import get_session_credentials
-        from backend.app.services.google_events_service import sync_operation
-        with user_schedule_lock(values["user"].id):
-            return execute_operation(
-                values["db"], values["user"].id, function.__name__,
-                values["request"].headers.get("Idempotency-Key"),
-                payload.model_dump(mode="json"), lambda: function(*args, **kwargs),
-                sync=lambda operation: sync_operation(values["db"], operation, get_session_credentials(values["request"])),
-            )
+        from backend.app.services.schedule_queue_service import enqueue_calendar_sync_task, get_sync_job_status
+        operation = enqueue_calendar_sync_task(
+            values["db"], values["user"].id, function.__name__,
+            values["request"].headers.get("Idempotency-Key"),
+            payload.model_dump(mode="json"), values["request"].cookies.get("session_id"),
+        )
+        if operation.status == "COMPLETED":
+            return operation.response_json
+        return JSONResponse(status_code=202, content=jsonable_encoder(get_sync_job_status(values["db"], operation)))
     return wrapped

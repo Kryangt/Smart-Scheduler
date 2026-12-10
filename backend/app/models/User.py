@@ -17,6 +17,7 @@ class User(Base):
     preferred_work_start_time = Column(Time)  # or Time if you prefer
     preferred_work_end_time = Column(Time)
     timezone = Column(String)
+    schedule_owner = Column(String(64))
 
     created_at = Column(DateTime)
 

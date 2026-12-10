@@ -279,27 +279,41 @@ def _verify_event(item, event):
         raise HTTPException(409, "google_event_conflict")
 
 
-def sync_operation(db, operation, creds):
+def sync_operation(db, operation, creds, *, check=None, checkpoint=None):
     items = db.query(Scheduled_Blocks).filter_by(operation_id=operation.id).order_by(Scheduled_Blocks.id).all()
     if not items:
         return operation.response_json
     service = get_calendar_service(creds)
     responses = []
     for item in items:
+        if check:
+            check()
         try:
-            event = service.events().get(calendarId=item.google_calendar_id, eventId=item.google_event_id).execute()
-        except HttpError as exc:
-            if exc.resp.status != 404:
-                raise  # Timeout, permission errors, etc. never mean absence.
             try:
-                event = service.events().insert(calendarId=item.google_calendar_id, body=item.google_event_body).execute()
-            except HttpError as insert_error:
-                if insert_error.resp.status != 409:
-                    raise
                 event = service.events().get(calendarId=item.google_calendar_id, eventId=item.google_event_id).execute()
-        _verify_event(item, event)
+            except HttpError as exc:
+                if exc.resp.status != 404:
+                    raise  # Timeout, permission errors, etc. never mean absence.
+                if check:
+                    check()
+                try:
+                    event = service.events().insert(calendarId=item.google_calendar_id, body=item.google_event_body).execute()
+                except HttpError as insert_error:
+                    if insert_error.resp.status != 409:
+                        raise
+                    if check:
+                        check()
+                    event = service.events().get(calendarId=item.google_calendar_id, eventId=item.google_event_id).execute()
+            _verify_event(item, event)
+        except Exception:
+            if checkpoint:
+                item.sync_status = "FAILED"
+                checkpoint()
+            raise
         item.sync_status = "SYNCED"
         item.status = "scheduled"
+        if checkpoint:
+            checkpoint()
         responses.append(event)
     result = dict(operation.response_json)
     if "created_events" in result:
