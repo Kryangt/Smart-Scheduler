@@ -11,7 +11,7 @@ from backend.app.models.User import User  # noqa: F401
 from backend.app.models.Task import Task
 from backend.app.models.Scheduled_Blocks import Scheduled_Blocks
 
-
+import json
 def get_calendar_service(creds):
     return build("calendar", "v3", credentials=creds)
 
@@ -30,9 +30,11 @@ def get_events(creds, end_time=None):
 
     selected_ids = []
     page_token = None
+
     while True:
         params = {"pageToken": page_token} if page_token else {}
         response = service.calendarList().list(**params).execute()
+
         selected_ids.extend(
             calendar["id"]
             for calendar in response.get("items", [])
@@ -61,25 +63,26 @@ def get_events(creds, end_time=None):
             if page_token:
                 params["pageToken"] = page_token
 
+
             response = service.events().list(**params).execute()
             all_events.extend(response.get("items", []))
+
             page_token = response.get("nextPageToken")
             if not page_token:
                 break
-
     return {"events": all_events}
 
 
-def _event_body(date, start, end, summary):
+def _event_body(date, start, end, summary, timezone):
     return {
         "summary": summary or "AI Scheduled Task",
         "start": {
             "dateTime": f"{date}T{start}:00",
-            "timeZone": "America/Chicago",
+            "timeZone": timezone,
         },
         "end": {
             "dateTime": f"{date}T{end}:00",
-            "timeZone": "America/Chicago",
+            "timeZone": timezone,
         },
     }
 
@@ -148,15 +151,18 @@ If failed, delete all previously successed scheduled events
 If successed, commit all events to db
 """
 def create_events_batch(creds, user, db, calendar, event_specs, *, commit=True):
+    service = get_calendar_service(creds)
+    timezone = service.calendars().get(calendarId = calendar or "primary").execute().get("timeZone")
+    print(timezone)
     operation = getattr(db, "info", {}).get("preparing_schedule_operation")
     if operation is not None:
-        return prepare_events(db, user, calendar, event_specs, operation)
+        return prepare_events(db, user, calendar, event_specs, operation, timezone)
     if not event_specs:
         return []
 
-    service = get_calendar_service(creds)
     responses = {}
     failures = {}
+    
 
     def collect_response(request_id, response, exception):
         index = int(request_id)
@@ -178,6 +184,7 @@ def create_events_batch(creds, user, db, calendar, event_specs, *, commit=True):
                         spec["start"],
                         spec["end"],
                         spec.get("summary"),
+                        timezone
                     ),
                 ),
                 callback=collect_response,
@@ -231,7 +238,7 @@ def create_events_batch(creds, user, db, calendar, event_specs, *, commit=True):
     return [responses[index] for index in range(len(event_specs))]
 
 
-def prepare_events(db, user, calendar_id, specs, operation):
+def prepare_events(db, user, calendar_id, specs, operation, timezone):
     results = []
     for spec in specs:
         _, block = _persist_event_record(
@@ -240,7 +247,7 @@ def prepare_events(db, user, calendar_id, specs, operation):
         )
         block.status = "pending_sync"
         event_id = uuid4().hex  # Valid Calendar base32hex characters, stable across retries.
-        body = _event_body(spec["date"], spec["start"], spec["end"], spec.get("summary"))
+        body = _event_body(spec["date"], spec["start"], spec["end"], spec.get("summary"), timezone)
         body["id"] = event_id
         body["extendedProperties"] = {"private": {
             "schedulerOperation": str(operation.id), "schedulerEvent": event_id,
