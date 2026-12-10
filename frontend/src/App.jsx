@@ -1,3 +1,4 @@
+import RetrySubmissionReview from "./RetrySubmissionReview.jsx";
 import { submitSchedule, retryPendingSubmission, getPendingSubmission } from "./scheduleSubmission.js";
 import { useEffect, useMemo, useRef, useState } from "react";
 import "./App.css";
@@ -178,6 +179,7 @@ function App() {
   const [isScheduling, setIsScheduling] = useState(false);
   const [view, setView] = useState("week");
   const [cursor, setCursor] = useState(new Date());
+  const [retryPreview, setRetryPreview] = useState(null);
   const [taskForm, setTaskForm] = useState({ title: "", deadline: "", duration: "", priority: "medium" });
 
   useEffect(() => {
@@ -337,7 +339,21 @@ function App() {
           </div>
           {pendingTasks.length > 0 && <div className="schedule-action"><button className="primary-button schedule-button" onClick={scheduleWaitingTasks} disabled={isScheduling}>{isScheduling ? <><span className="button-spinner"/> Scheduling…</> : <>✦ Schedule</>}</button><span>Find the best available times for {pendingTasks.length} task{pendingTasks.length === 1 ? "" : "s"}</span></div>}
           <div className="scheduled-summary"><div className="section-title"><div><span className="eyebrow">PLAN</span><h2>Scheduled tasks</h2></div><span className="count-badge">{scheduledTasks.length}</span></div>{sortByPriority(scheduledTasks).slice(0, 5).map((task) => <button className={`scheduled-row priority-${taskPriority(task)}`} key={task.id} onClick={() => setScheduledDetail(task)}><span className="priority-dot"/><div><strong>{task.title}</strong><ClassificationBadges classification={task.classification}/><span>{parseDate(task.start)?.toLocaleString([], { weekday: "short", hour: "numeric", minute: "2-digit" })}</span></div></button>)}{!scheduledTasks.length && <p className="muted">Confirmed tasks will appear here.</p>}</div>
-        {isAuthenticated && getPendingSubmission(accountId) && getPendingSubmission(accountId).status !== "COMPLETED" && <button disabled={isScheduling} onClick={async () => {
+        {isAuthenticated && getPendingSubmission(accountId) && getPendingSubmission(accountId).status !== "COMPLETED" && <button disabled={isScheduling} onClick={() => setRetryPreview(getPendingSubmission(accountId))}>Review previous submission</button>}
+
+        </aside>
+
+        <Calendar onSelectTask={setScheduledDetail} items={calendarItems} view={view} setView={setView} cursor={cursor} setCursor={setCursor}/>
+        <ChatPanel onSubmissionChanged={() => setNotice("Submission result is not confirmed. You can retry the previous submission.")} accountId={accountId} onDraftTasks={handleDraft} onTasksConfirmed={handleConfirmed}/>
+      </main>
+
+      {retryPreview && <RetrySubmissionReview pending={retryPreview} busy={isScheduling} onClose={() => setRetryPreview(null)} onConfirm={async () => {
+          const current = getPendingSubmission(accountId);
+          if (!current || current.key !== retryPreview.key || current.body !== retryPreview.body) {
+            setRetryPreview(null);
+            setNotice("The previous submission changed. Review it again before retrying.");
+            return;
+          }
           setIsScheduling(true);
           try {
             await retryPendingSubmission(accountId);
@@ -345,13 +361,9 @@ function App() {
             setNotice("Previous submission confirmed. Review your calendar before submitting more tasks.");
           } catch (error) { setNotice(error.message); }
           finally { setIsScheduling(false); }
-        }}>Retry previous submission</button>}
-        </aside>
 
-        <Calendar onSelectTask={setScheduledDetail} items={calendarItems} view={view} setView={setView} cursor={cursor} setCursor={setCursor}/>
-        <ChatPanel onSubmissionChanged={() => setNotice("Submission result is not confirmed. You can retry the previous submission.")} accountId={accountId} onDraftTasks={handleDraft} onTasksConfirmed={handleConfirmed}/>
-      </main>
-
+          setRetryPreview(null);
+      }}/>}
       {notice && <button className="toast" onClick={() => setNotice("")}>{notice}<span>×</span></button>}
       {scheduledDetail && <ScheduledDetails task={scheduledDetail} onClose={() => setScheduledDetail(null)}/>}
       {selectedTask && <div className="modal-backdrop" onMouseDown={() => setSelectedTask(null)}><form className="edit-modal" onSubmit={updateTask} onMouseDown={(e) => e.stopPropagation()}><div className="modal-heading"><div><span className="eyebrow">EDIT TASK</span><h2>Task details</h2></div><button type="button" className="icon-button" onClick={() => setSelectedTask(null)}>×</button></div><label>Title<input value={selectedTask.title} onChange={(e) => setSelectedTask({ ...selectedTask, title: e.target.value })}/></label><div className="form-row"><label>Deadline<input type="date" value={selectedTask.deadline?.slice(0, 10) ?? ""} onChange={(e) => setSelectedTask({ ...selectedTask, deadline: e.target.value })}/></label><label>Duration (hours)<input type="number" min="0.5" step="0.5" value={selectedTask.estimated_duration} onChange={(e) => setSelectedTask({ ...selectedTask, estimated_duration: Number(e.target.value) })}/></label></div><label>Priority<select value={taskPriority(selectedTask)} onChange={(e) => setSelectedTask({ ...selectedTask, priority: e.target.value })}><option value="high">High</option><option value="medium">Medium</option><option value="low">Low</option></select></label><div className="modal-actions"><button type="button" className="secondary-button" onClick={() => setSelectedTask(null)}>Cancel</button><button className="primary-button">Save changes</button></div></form></div>}

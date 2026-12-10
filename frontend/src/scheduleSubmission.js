@@ -21,7 +21,7 @@ export function getPendingSubmission(account) {
 async function waitForJob(account, pending, state, onProgress) {
   // Each poll is a short HTTP request. The worker keeps running after page close.
   for (let attempt = 0; attempt < 120; attempt += 1) {
-    pending = { ...pending, jobId: state.job_id, status: state.status };
+    pending = { ...pending, jobId: state.job_id, status: state.status, error: state.error };
     localStorage.setItem(storageKey(account), JSON.stringify(pending));
     onProgress?.(state);
     if (state.status === "COMPLETED") return state.result;

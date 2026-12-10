@@ -1,4 +1,6 @@
 import os
+from datetime import date, datetime, timezone
+from fastapi import HTTPException
 from dotenv import load_dotenv
 from openai import OpenAI
 from backend.app.services.scheduler_service import schedule
@@ -19,11 +21,41 @@ def getAIClient():
     return _client
 
 
+def _date_instructions():
+    return (
+        f"Current UTC date: {datetime.now(timezone.utc).date().isoformat()}. "
+        "Every deadline must be a calendar date formatted YYYY-MM-DD, never prose. "
+        "Preserve the user's explicit year and final deadline; subtask deadlines must not exceed it. "
+        "Do not invent a time zone. If a relative date is ambiguous, ask for clarification. "
+        "Only the clarification stage may use null for an unknown deadline. "
+    )
+
+
+def _validate_deadlines(value):
+    if isinstance(value, dict):
+        for key, child in value.items():
+            if key == "deadline" and child is not None:
+                try:
+                    if not isinstance(child, str) or len(child) != 10:
+                        raise ValueError()
+                    if date.fromisoformat(child).isoformat() != child:
+                        raise ValueError()
+                except ValueError:
+                    raise HTTPException(422, "The generated plan contains an invalid deadline. Ask the assistant to revise the plan using YYYY-MM-DD dates.")
+            _validate_deadlines(child)
+    elif isinstance(value, list):
+        for child in value:
+            _validate_deadlines(child)
+
+
 def _response_payload(response):
     parsed = getattr(response, "output_parsed", None)
     if parsed is not None:
-        return parsed.model_dump() if hasattr(parsed, "model_dump") else parsed
-    return json.loads(response.output_text)
+        payload = parsed.model_dump() if hasattr(parsed, "model_dump") else parsed
+    else:
+        payload = json.loads(response.output_text)
+    _validate_deadlines(payload)
+    return payload
 
 
 def _task_dict(task):
@@ -115,7 +147,7 @@ def _clarification_layer(messages, latest_user_message):
     response = client.responses.create(
         model="gpt-5.5",  # define the model to use
         reasoning={"effort": "low"},
-        instructions=(
+        instructions=(_date_instructions() +
             "You are the clarification layer for a task-planning system. "
 
             "The task is considered sufficiently clear when the following required sections can be determined well enough to create a useful plan: "
@@ -251,7 +283,8 @@ def _clarification_layer(messages, latest_user_message):
                                     "type": ["integer", "null"]
                                 },
                                 "deadline": {
-                                    "type": ["string", "null"]
+                                    "type": ["string", "null"],
+                                    "pattern": r"^\d{4}-\d{2}-\d{2}$"
                                 },
                                 "constraints": {
                                     "type": "array",
@@ -306,7 +339,7 @@ def _decomposition_layer(clarification_result, messages):
     response = client.responses.create(
         model="gpt-5.6",
         reasoning={"effort": "high"},
-        instructions=(
+        instructions=(_date_instructions() +
             "You are the decomposition layer for task planning. "
             "Break the clarified task into a small set of concrete, actionable sub_tasks needed to complete the final deliverable. "
             "Each sub_task must represent one meaningful step, not a vague goal and not an overly tiny action. "
@@ -354,7 +387,7 @@ def _decomposition_layer(clarification_result, messages):
                                 "estimated_duration_minutes": {
                                         "type": ["integer", "null"]
                                 },
-                                "deadline": { "type": "string" },
+                                "deadline": {"type": "string", "pattern": r"^\d{4}-\d{2}-\d{2}$"},
                                 "reason": { "type": "string" }
                                 },
                                 "required": ["deliverable", "estimated_duration_minutes", "deadline", "reason"],
@@ -376,7 +409,7 @@ def _structuring_layer(decomposed_task):
     response = client.responses.create(
         model="gpt-5.5",
         reasoning={"effort": "low"},
-        instructions=(
+        instructions=(_date_instructions() +
             "You are the structuring layer for task planning. "
             "Convert the decomposed task list into a normalized structured format for downstream scheduling. "
             "You must fill every output property according to its purpose: "
@@ -420,7 +453,7 @@ def _structuring_layer(decomposed_task):
                                 "type": "object",
                                 "properties": {
                                     "title": {"type": "string"},
-                                    "deadline": {"type": "string"},
+                                    "deadline": {"type": "string", "pattern": r"^\d{4}-\d{2}-\d{2}$"},
                                     "estimated_duration_minutes": {
                                         "type": ["integer", "null"]
                                     },
@@ -484,7 +517,7 @@ def handle_feedback_improvement(messages, structured_tasks, feedbacks):
     response = client.responses.create(
         model="gpt-5.5",
         reasoning={"effort": "low"},
-        instructions=(
+        instructions=(_date_instructions() +
             "You are given a conversation history, the current structured task plan, and user feedback. "
             "Revise the current plan according to the feedback while preserving the original intent unless the user clearly changed it. "
             "Use the conversation history only as supporting context when the feedback is ambiguous. "
@@ -536,7 +569,7 @@ def handle_feedback_improvement(messages, structured_tasks, feedbacks):
                                 "type": "object",
                                 "properties": {
                                     "title": {"type": "string"},
-                                    "deadline": {"type": "string"},
+                                    "deadline": {"type": "string", "pattern": r"^\d{4}-\d{2}-\d{2}$"},
                                     "estimated_duration_minutes": {
                                         "type": ["integer", "null"]
                                     },
